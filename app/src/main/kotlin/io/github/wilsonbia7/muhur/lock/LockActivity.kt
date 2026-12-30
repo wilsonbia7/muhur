@@ -20,6 +20,7 @@ class LockActivity : ComponentActivity() {
     private val authenticator = Authenticator(this)
     private var app by mutableStateOf("")
     private var askOnFocus = true
+    private var justAsked = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,6 +38,7 @@ class LockActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        justAsked = true
         LockService.onLockScreenStarting()
         val next = intent.getStringExtra(EXTRA_APP) ?: return
         if (next != app) {
@@ -55,14 +57,26 @@ class LockActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val asked = justAsked
+        justAsked = false
+        if (asked && LockService.isHomeInFront()) {
+            LockService.onLockScreenSettled()
+            finishAndRemoveTask()
+            return
+        }
         // Covers the case where focus does not change because the prompt is already on top.
-        window.decorView.post { LockService.onLockScreenShown() }
+        window.decorView.post { LockService.onLockScreenSettled() }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        LockService.onLockScreenSettled()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) return
-        LockService.onLockScreenShown()
+        LockService.onLockScreenSettled()
         if (askOnFocus) {
             askOnFocus = false
             ask()

@@ -10,12 +10,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.View
@@ -47,7 +46,6 @@ import kotlinx.coroutines.withContext
  * It rests while the screen is off or no app is locked.
  */
 class LockService : Service() {
-    private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val screenOn = MutableStateFlow(true)
     private lateinit var store: LockStore
@@ -57,11 +55,9 @@ class LockService : Service() {
     private var inHours = true
     private var cover: View? = null
 
-    private val giveUp = Runnable {
-        // The lock screen did not appear: never leave the locked app open or the phone covered.
-        startActivity(homeIntent())
-        main.postDelayed(::hideCover, COVER_HOME_MILLIS)
-    }
+    /** When to stop waiting for the lock screen; null while none is awaited. */
+    private var waitUntil: Long? = null
+    private var sentHome = false
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -69,6 +65,7 @@ class LockService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenOn.value = false
                     policy.onScreenOff(now())
+                    hideCover()
                     tracker.onLeft(System.currentTimeMillis())
                 }
                 Intent.ACTION_USER_PRESENT -> onScreenBack()
@@ -117,9 +114,11 @@ class LockService : Service() {
             combine(store.settings, screenOn) { settings, on -> on && settings.enabled && settings.lockedApps.isNotEmpty() }
                 .distinctUntilChanged()
                 .collectLatest { active ->
+                    if (!active) hideCover()
                     while (active) {
-                        withContext(Dispatchers.IO) { openedApps.read() }.forEach(::onOpened)
+                        withContext(Dispatchers.IO) { openedApps.read() }.let(::onOpened)
                         checkHours()
+                        checkWait()
                         delay(CHECK_MILLIS)
                     }
                 }
@@ -139,11 +138,18 @@ class LockService : Service() {
         super.onDestroy()
     }
 
-    private fun onOpened(opened: Opened) {
-        val app = SystemApps.lockKey(opened.packageName)
-        tracker.onForeground(app, System.currentTimeMillis())
-        if (policy.onForeground(app, now())) lock(app)
+    /** [opened] is what came to the front since the last look, oldest first. */
+    private fun onOpened(opened: List<Opened>) {
+        if (opened.isEmpty()) return
+        val toLock = opened.map { SystemApps.lockKey(it.packageName) }.filter { app ->
+            tracker.onForeground(app, System.currentTimeMillis())
+            policy.onForeground(app, now())
+        }
+        // An app that was opened and left again within one look needs no lock, and nothing is left to cover.
+        if (toLock.isEmpty() || opened.last().packageName == homePackage()) hideCover() else lock(toLock.last())
     }
+
+    private fun homePackage() = packageManager.resolveActivity(homeIntent(), PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
 
     private fun onScreenBack() {
         policy.onScreenBack(now())?.let(::lock)
@@ -156,6 +162,19 @@ class LockService : Service() {
         if (inHours && !before) onScreenBack()
     }
 
+    /**
+     * The lock screen did not appear: never leave the locked app open or the phone covered.
+     * Runs right after a look at what is in front, so that no one is sent home from another app.
+     */
+    private fun checkWait() {
+        val until = waitUntil ?: return
+        if (now() < until) return
+        if (sentHome) return hideCover()
+        sentHome = true
+        waitUntil = now() + COVER_HOME_MILLIS
+        startActivity(homeIntent())
+    }
+
     private fun lock(app: String) {
         showCover()
         startActivity(LockActivity.intent(this, app))
@@ -163,8 +182,8 @@ class LockService : Service() {
 
     /** An empty page over the app, so that nothing of it is seen until the lock screen is drawn. */
     private fun showCover() {
-        main.removeCallbacksAndMessages(null)
-        main.postDelayed(giveUp, COVER_LIMIT_MILLIS)
+        waitUntil = now() + COVER_LIMIT_MILLIS
+        sentHome = false
         if (cover != null || !Permissions.canDrawOver(this)) return
         val view = View(this).apply { setBackgroundColor(getColor(R.color.background)) }
         val params = WindowManager.LayoutParams(
@@ -174,6 +193,8 @@ class LockService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.OPAQUE,
         ).apply {
+            // Reaches under the status and navigation bars, or a strip of the app stays in view.
+            fitInsetsTypes = 0
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
         try {
@@ -185,7 +206,7 @@ class LockService : Service() {
     }
 
     private fun hideCover() {
-        main.removeCallbacksAndMessages(null)
+        waitUntil = null
         cover?.let { getSystemService(WindowManager::class.java).removeViewImmediate(it) }
         cover = null
     }
@@ -252,15 +273,17 @@ class LockService : Service() {
         /** The lock screen is on its way: a slow phone gets more time to draw it, still behind the cover. */
         fun onLockScreenStarting() {
             instance?.run {
-                if (cover == null) return
-                main.removeCallbacks(giveUp)
-                main.postDelayed(giveUp, SLOW_START_MILLIS)
+                if (waitUntil != null) waitUntil = now() + SLOW_START_MILLIS
             }
         }
 
-        fun onLockScreenShown() {
+        /** The lock screen is drawn, or the user turned away from it. Either way the cover has done its work. */
+        fun onLockScreenSettled() {
             instance?.hideCover()
         }
+
+        /** True if the user went back to the home screen before the lock screen appeared. */
+        fun isHomeInFront(): Boolean = instance?.run { policy.foreground == homePackage() } ?: false
 
         fun onUnlocked(app: String) {
             instance?.run {

@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.wilsonbia7.muhur"
         minSdk = 30
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 5
+        versionName = "1.2.2"
     }
 
     // The signing key is never part of the repository. Without it, release builds are unsigned.
