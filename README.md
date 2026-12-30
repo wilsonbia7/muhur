@@ -5,6 +5,8 @@ Seçtiğin uygulamaları, telefonunun kendi parmak izi ve PIN'iyle kilitleyen sa
 
 ![Mühür ekranları: ana sayfa, ayarlar, kilit saatleri, kilit](docs/ekranlar.png)
 
+**[APK'yı indir (1.2.2) / Download the APK](https://github.com/wilsonbia7/muhur/raw/main/apk/Muhur-1.2.2.apk)**
+
 ## Özellikler
 - Telefonunda kayıtlı parmak izi, PIN, desen veya parola kullanılır; yeni şifre yok.
 - Yeniden kilitleme: hemen, 30 saniye, 1 dakika, 5 dakika sonra veya ekran kapanınca.
